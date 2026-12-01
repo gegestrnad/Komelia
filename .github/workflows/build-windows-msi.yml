@@ -156,6 +156,24 @@ jobs:
           name: windows-jni-resources
           path: komelia-infra/jni/src/jvmMain/resources/
 
+      - name: Cache Gradle
+        # Dependency + task-execution cache for the :desktopMsi invocation
+        # (WiX toolset download lands under ~/.gradle too). MUST precede the
+        # first gradlew invocation (Verify below): extraction into a
+        # ~/.gradle that a daemon already populated fails with tar
+        # "Cannot open: File exists" (exit 2). The daemon is stopped by the
+        # "Stop Gradle daemon" step so the post-step save doesn't hit the
+        # lock files ("Device or resource busy"). actions/cache has NO
+        # `exclude` input — do not re-add one.
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-package-gradle-v1-${{ hashFiles('**/*.gradle.kts', 'gradle/libs.versions.toml', 'gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            ${{ runner.os }}-package-gradle-v1-
+
       - name: Verify staged JNI resources
         # The copy task's Sync silently skips missing DLLs; fail here rather
         # than shipping an MSI that crashes with UnsatisfiedLinkError.
@@ -173,7 +191,7 @@ jobs:
           cache: npm
           cache-dependency-path: |
             komelia-epub-reader/komga-webui/package-lock.json
-            komelia-epub-reader/ttsu-web-reader/package-lock.json
+            komelia-epub-reader/ttu-ebook-reader/package-lock.json
 
       - name: Cache npm packages (komga-webui)
         # The key hashes package-lock.json, so a restored node_modules always
@@ -184,23 +202,12 @@ jobs:
           path: komelia-epub-reader/komga-webui/node_modules
           key: ${{ runner.os }}-npm-komga-v1-${{ hashFiles('komelia-epub-reader/komga-webui/package-lock.json') }}
 
-      - name: Cache npm packages (ttsu-web-reader)
+      - name: Cache npm packages (ttu-ebook-reader)
+        # Directory is ttu-ebook-reader (ツツ Ebook Reader), not ttsu-web-reader.
         uses: actions/cache@v4
         with:
-          path: komelia-epub-reader/ttsu-web-reader/node_modules
-          key: ${{ runner.os }}-npm-ttsu-v1-${{ hashFiles('komelia-epub-reader/ttsu-web-reader/package-lock.json') }}
-
-      - name: Cache Gradle
-        # Dependency + task-execution cache for the :desktopMsi invocation
-        # (WiX toolset download lands under ~/.gradle too).
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-          key: ${{ runner.os }}-package-gradle-v1-${{ hashFiles('**/*.gradle.kts', 'gradle/libs.versions.toml', 'gradle/wrapper/gradle-wrapper.properties') }}
-          restore-keys: |
-            ${{ runner.os }}-package-gradle-v1-
+          path: komelia-epub-reader/ttu-ebook-reader/node_modules
+          key: ${{ runner.os }}-npm-ttsu-v1-${{ hashFiles('komelia-epub-reader/ttu-ebook-reader/package-lock.json') }}
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
@@ -215,6 +222,14 @@ jobs:
         env:
           NPM_CONFIG_ALLOW_GIT: all
         run: ./gradlew.bat --no-configuration-cache :desktopMsi
+
+      - name: Stop Gradle daemon
+        # Must run before actions/cache's post step: a live daemon holds
+        # ~/.gradle/caches/**.lock, and tar then fails the Gradle cache save
+        # with "Device or resource busy" (exit 2). || true: never fail the
+        # job over cleanup.
+        if: always()
+        run: ./gradlew.bat --stop || true
 
       - name: Find MSI file
         id: find_msi
