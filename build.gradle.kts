@@ -273,6 +273,12 @@ tasks.register<Exec>("komgaNpmInstall") {
     inputs.file("$epubReaderKomga/package.json")
     outputs.dir("$epubReaderKomga/node_modules")
     environment("NPM_CONFIG_ALLOW_GIT", "all")
+    // CI restores node_modules from actions/cache; the cache key hashes
+    // package-lock.json so a restored tree always matches the lockfile.
+    // Skip the redundant re-install (full npm resolve/link pass).
+    onlyIf("node_modules must be absent") {
+        !file("$epubReaderKomga/node_modules").isDirectory
+    }
     commandLine(
         if (Os.isFamily(Os.FAMILY_WINDOWS)) {
             "npm.cmd"
@@ -305,6 +311,11 @@ tasks.register<Exec>("ttsuNpmInstall") {
     workingDir(epubReaderTtsu)
     inputs.file("$epubReaderTtsu/package.json")
     outputs.dir("$epubReaderTtsu/node_modules")
+    // Same rationale as komgaNpmInstall: CI restores node_modules from
+    // actions/cache keyed on the lockfile — skip the redundant re-install.
+    onlyIf("node_modules must be absent") {
+        !file("$epubReaderTtsu/node_modules").isDirectory
+    }
     commandLine(
         if (Os.isFamily(Os.FAMILY_WINDOWS)) {
             "npm.cmd"
@@ -332,13 +343,18 @@ tasks.register<Exec>("ttsuNpmBuild") {
     )
 }
 
-tasks.register<Sync>("buildEpubReaders") {
+// Copy, not Sync: Sync DELETES untracked files under the destination
+// (komelia-ui/src/commonMain/resources/epub), which destroys a developer's
+// working tree on every local run. CI clones are fresh, so Copy behaves
+// identically there. Source maps are dead weight in the packaged app.
+tasks.register<Copy>("buildEpubReaders") {
     group = "komelia-build"
     dependsOn("komgaNpmBuild")
     dependsOn("ttsuNpmBuild")
 
     from("$epubReaderKomga/dist/")
     from("$epubReaderTtsu/dist/")
+    exclude("**/*.map")
     into(composeCommonResources)
 }
 
