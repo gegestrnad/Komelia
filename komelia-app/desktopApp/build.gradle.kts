@@ -45,8 +45,23 @@ compose.desktop {
         jvmArgs += listOf(
             "-XX:+UnlockExperimentalVMOptions",
             "-XX:+UseShenandoahGC",
-            "-XX:ShenandoahGCHeuristics=compact",
-            "-XX:ConcGCThreads=1",
+            // 'compact' forces full-heap compaction pauses — brutal under the
+            // EPUB reader's whole-book allocation bursts. adaptive adapts
+            // occupancy to the live set and keeps pauses short.
+            // NOTE: 'dynamic' is NOT a valid value (JDK 21 accepts only
+            // passive|compact|adaptive|static|trivial); an unknown value
+            // aborts VM init with a stderr-only error and the app silently
+            // never opens. Keep this list in sync with a real `java -version`
+            // smoke run before shipping.
+            "-XX:ShenandoahGCHeuristics=adaptive",
+            // 1 concurrent GC thread could not keep up with allocation bursts,
+            // degrading into long STW pauses; let the JVM size it to the cores.
+            "-XX:+UseDynamicNumberOfGCThreads",
+            // Bound the heap to 50% of physical RAM so the JVM OOMs cleanly
+            // instead of being OOM-killed by Windows while WebView2 competes
+            // for memory (default MaxRAMFraction allows ~25% of RAM only on
+            // small heaps, otherwise up to the whole machine).
+            "-XX:MaxRAMPercentage=50",
             "-XX:TrimNativeHeapInterval=60000",
         )
 

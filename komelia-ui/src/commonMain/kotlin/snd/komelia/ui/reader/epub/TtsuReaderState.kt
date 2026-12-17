@@ -21,6 +21,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.Serializable
 import org.jetbrains.compose.resources.ExperimentalResourceApi
 import snd.komelia.AppNotifications
@@ -273,15 +275,19 @@ class TtsuReaderState(
                 chapterReference = requireNotNull(data.manifest.readingOrder.first().href),
             )
 
+        // A progression that references a chapter not present in this book's
+        // readingOrder yields -1 — coerce so it falls back to the first
+        // section instead of throwing IndexOutOfBounds on every open.
         val chapterIndex = data.manifest.readingOrder
             .indexOfFirst { it.href?.replace(resourceBaseUriRegex, "") == progress.locator.href }
+            .coerceAtLeast(0)
         val section = data.sections[chapterIndex]
         val totalProgress = progress.locator.locations?.totalProgression?.toDouble() ?: .0
         val bookCharCount = data.characterCount
 
         val exploredCharCount = if (progress.locator.text != null) {
             val sectionExploredChars: Long = data.element.getElementById(section.reference)?.let { sectionElement ->
-                (progress.locator.text?.before ?: progress.locator.text?.before)?.let {
+                progress.locator.text?.before?.let {
                     charCountForElementBeforeText(sectionElement, it)
                 }
             } ?: 0L
@@ -381,16 +387,30 @@ class TtsuReaderState(
         val images = mutableListOf<Url>()
 
         val tocEntries: Map<String, String> = flattenToc(manifest.toc)
-        val chapters = manifest.readingOrder
+        // Bounded fan-out: the unbounded async here fired one HTTP request
+        // per chapter on the shared ktor pool, starving all other app
+        // traffic until the slowest chapter arrived.
+        val chapterFetchSemaphore = Semaphore(4)
+        val chapterTasks = manifest.readingOrder
             .mapNotNull { it.href }
             .map { href ->
                 coroutineScope.async {
-                    Chapter(href, proxyResourceRequest(bookApi, href, serverUrl).data.decodeToString())
+                    chapterFetchSemaphore.withPermit {
+                        Chapter(href, proxyResourceRequest(bookApi, href, serverUrl).data.decodeToString())
+                    }
                 }
             }
 
-        for (deferredChapter in chapters) {
-            val chapter = deferredChapter.await()
+        // Release each Deferred as its value is taken so raw chapter strings
+        // become garbage right after parsing, instead of the whole book
+        // staying resident in the completed Deferred list.
+        // NOTE: toMutableList() is required — kotlin's read-only List gives an
+        // Iterator WITHOUT remove(); only MutableIterator has it.
+        val chapterIter = chapterTasks.toMutableList().iterator()
+        while (chapterIter.hasNext()) {
+            val task = chapterIter.next()
+            chapterIter.remove()
+            val chapter = task.await()
             val chapterDocument = Ksoup.parse(chapter.data)
             if (platformType == WEB_KOMF) {
                 addCrossOriginToElements(chapterDocument)
@@ -473,12 +493,15 @@ class TtsuReaderState(
             currentCharCount += chapterCharCount
         }
 
-        val combinedDirtyStyleString = manifest.resources
-            .filter { it.type == "text/css" }
-            .mapNotNull { res ->
-                res.href?.let { proxyResourceRequest(bookApi, it, serverUrl).data.decodeToString() }
-            }
-            .fold("") { acc, css -> acc + css }
+        // buildString avoids the intermediate String copies of the previous
+        // fold("" ) { acc, css -> acc + css } over every stylesheet.
+        val combinedDirtyStyleString = buildString {
+            manifest.resources
+                .filter { it.type == "text/css" }
+                .forEach { res ->
+                    res.href?.let { append(proxyResourceRequest(bookApi, it, serverUrl).data.decodeToString()) }
+                }
+        }
 
         return TtuEpubData(
             element = result,
